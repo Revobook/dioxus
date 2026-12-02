@@ -651,7 +651,11 @@ fn suspense_diff(
                 flush_retained_branch_scopes(dom, scope_id);
 
                 if !suspense_context.suspended_futures().is_empty() {
-                    // Still suspended: diff the placeholder against a fresh fallback.
+                    // Still suspended: diff the placeholder against a fresh fallback. A fallback
+                    // that changes template gets a new mount; it keeps the boundary's render
+                    // parent, like the `(None, false)` diff below.
+                    let old_render_parent =
+                        dom.mounted_render_parent(last_rendered_node.root_mount());
                     let (new_placeholder, placeholder_mount) = suspense_context
                         .in_suspense_placeholder(&dom.runtime(), || {
                             let new_placeholder =
@@ -663,6 +667,9 @@ fn suspense_diff(
                             );
                             (new_placeholder, placeholder_mount)
                         });
+                    if let Some(old_render_parent) = old_render_parent {
+                        dom.set_mounted_render_parent(placeholder_mount, old_render_parent);
+                    }
                     dom.scopes[scope_id.index()].last_rendered_node =
                         Some(MountedOutput::new(new_placeholder, placeholder_mount));
                     let branch = SuspenseBranch::new(new_suspended_nodes, new_suspended_mount);
@@ -729,9 +736,8 @@ fn suspense_diff(
 
                 // Move the children to the background
                 let old_children_mount = old_children.root_mount();
-                let parent = dom
-                    .mounted_render_parent(old_children_mount)
-                    .map(|parent| parent.parent());
+                let old_render_parent = dom.mounted_render_parent(old_children_mount);
+                let parent = old_render_parent.as_ref().map(|parent| parent.parent());
 
                 let placeholder_mount =
                     suspense_context.in_suspense_placeholder(&dom.runtime(), || {
@@ -744,6 +750,13 @@ fn suspense_diff(
                         );
                         created.mount
                     });
+                // The placeholder takes the children's place, so it takes their render parent
+                // too. Without it, promoting the children later (`replace_placeholder_with`
+                // copies the placeholder's slot) leaves them parentless, and the next suspension
+                // finds no place in the tree and appends the fallback to the root.
+                if let Some(old_render_parent) = old_render_parent {
+                    dom.set_mounted_render_parent(placeholder_mount, old_render_parent);
+                }
 
                 // Then diff the new children in the background
                 set_suspense_mounts_render_mode(
